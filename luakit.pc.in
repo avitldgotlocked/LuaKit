@@ -1,0 +1,10 @@
+prefix=@CMAKE_INSTALL_PREFIX@
+libdir=${prefix}/@CMAKE_INSTALL_LIBDIR@
+includedir=${prefix}/@CMAKE_INSTALL_INCLUDEDIR@
+
+Name: luakit
+Description: Reusable Lua integration for C applications
+Version: @PROJECT_VERSION@
+Requires: @LUAKIT_PC_REQUIRES@
+Libs: -L${libdir} -lluakit@LUAKIT_PC_LIBS@
+Cflags: -I${includedir}@LUAKIT_PC_CFLAGS@

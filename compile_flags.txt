@@ -1,0 +1,5 @@
+-xc
+-std=c99
+-Iinclude
+-Isrc
+-DLUAKIT_TEST_DATA="tests/data"

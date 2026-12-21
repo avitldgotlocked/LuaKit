@@ -1,0 +1,12 @@
+@PACKAGE_INIT@
+
+include(CMakeFindDependencyMacro)
+
+set(LUAKIT_LUA_MODULE "@LUAKIT_LUA_MODULE@")
+if(LUAKIT_LUA_MODULE AND NOT TARGET PkgConfig::LUAKIT_LUA)
+  find_dependency(PkgConfig)
+  pkg_search_module(LUAKIT_LUA REQUIRED IMPORTED_TARGET ${LUAKIT_LUA_MODULE})
+endif()
+
+include("${CMAKE_CURRENT_LIST_DIR}/LuaKitTargets.cmake")
+check_required_components(LuaKit)
