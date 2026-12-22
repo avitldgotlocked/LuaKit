@@ -52,6 +52,27 @@ make LUA_DIR=/opt/lua-5.4.9 BUILD=build-5.4   # against another Lua, separately
 make SHARED=1             # a shared libluakit.so
 ```
 
+### Release archives
+
+```
+make dist                 # luakit-1.0.1.tar.gz from HEAD, and its SHA-256
+make dist REF=v1.0.1      # from a tag
+```
+
+`make dist` packs the committed tree (`git archive`, so uncommitted and ignored files
+aren't included) into `luakit-<version>.tar.gz`, compressed without a timestamp. The
+same commit always gives the same bytes and the same checksum, so the archive can be
+attached to a release and pinned with `URL_HASH`:
+
+```cmake
+FetchContent_Declare(LuaKit
+  URL https://<your forge>/luakit/releases/download/v1.0.1/luakit-1.0.1.tar.gz
+  URL_HASH SHA256=<the sum make dist printed>)
+```
+
+The automatic archives a forge generates for a tag can change when the forge updates its
+compressor, which breaks pinned hashes; an attached file never changes.
+
 ### Options
 
 | CMake option | Default | Meaning |
@@ -88,7 +109,7 @@ Lua with it:
 
 ```cmake
 include(FetchContent)
-FetchContent_Declare(LuaKit GIT_REPOSITORY <url of your LuaKit repository> GIT_TAG v1.0.0)
+FetchContent_Declare(LuaKit GIT_REPOSITORY <url of your LuaKit repository> GIT_TAG v1.0.1)
 FetchContent_MakeAvailable(LuaKit)
 target_link_libraries(spider PRIVATE LuaKit::LuaKit)
 ```
@@ -150,7 +171,7 @@ target_link_libraries(myapp PRIVATE LuaKit::LuaKit)
 include(FetchContent)
 FetchContent_Declare(LuaKit
   GIT_REPOSITORY <url of your LuaKit repository>
-  GIT_TAG v1.0.0)
+  GIT_TAG v1.0.1)
 FetchContent_MakeAvailable(LuaKit)
 
 target_link_libraries(myapp PRIVATE LuaKit::LuaKit)
@@ -193,7 +214,7 @@ LDLIBS += $(shell pkg-config --libs luakit)
 ```
 include/luakit/*.h                    the public headers (luakit.h includes them all)
 include/luakit/lua/*.h                Lua's headers, when Lua was compiled in
-lib/libluakit.a                       or libluakit.so.1.0.0 with its links
+lib/libluakit.a                       or libluakit.so.1.0.1 with its links
 lib/libluakit_lua.a                   Lua, when it was compiled in
 lib/cmake/LuaKit/                     LuaKitConfig.cmake, ...ConfigVersion.cmake, targets
 lib/pkgconfig/luakit.pc

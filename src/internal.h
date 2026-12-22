@@ -8,6 +8,7 @@
 
 #include "luakit/core.h"
 #include "luakit/plugin.h"
+#include "luakit/value.h"
 
 #if LUA_VERSION_NUM < 504
 #error "LuaKit needs Lua 5.4 or newer"
@@ -21,8 +22,11 @@ struct luakit {
   size_t error_size;
   const char *error_fixed;
   int emit_depth;
+  int depth;
   luakit_plugin_fn plugin_unload;
   void *plugin_unload_data;
+  int (*theme_resolve)(luakit_t *, const char *, char *, size_t, void *);
+  void *theme_resolve_data;
 };
 
 typedef struct luakit_dir luakit_dir_t;
@@ -58,6 +62,7 @@ typedef struct {
 } luakit_load_t;
 
 luakit_status_t luakit_internal_load(luakit_t *kit, luakit_load_t *ld);
+int luakit_internal_load_file(lua_State *L, const char *path);
 luakit_status_t luakit_internal_call(luakit_t *kit);
 
 int luakit_internal_pcall(luakit_t *kit, int nargs, int nresults);
@@ -93,6 +98,24 @@ void luakit_internal_event_current(lua_State *L);
 int luakit_internal_plugin_owner(lua_State *L);
 
 int luakit_internal_is_name(const char *s, size_t n);
+
+typedef struct {
+  luakit_t *kit;
+  const luakit_value_t *args;
+  int nargs;
+  luakit_result_fn on_result;
+  void *data;
+  luakit_status_t status;
+} luakit_invoke_t;
+
+void luakit_internal_push_value(lua_State *L, const luakit_value_t *value);
+int luakit_internal_check_values(const luakit_value_t *values, size_t n);
+int luakit_internal_deliver(lua_State *L, luakit_t *kit, int n, luakit_result_fn fn,
+                            void *data);
+int luakit_internal_invoke(lua_State *L, luakit_invoke_t *iv, const char *label);
+
+void luakit_internal_ref_drop_owner(lua_State *L, int owner);
+void luakit_internal_task_drop_owner(lua_State *L, int owner);
 
 int luakit_internal_version_valid(const char *version);
 

@@ -24,6 +24,12 @@ LUAKIT_API luakit_status_t luakit_theme_clear_base(luakit_t *kit);
 
 LUAKIT_API int luakit_theme_loaded(const luakit_t *kit);
 
+typedef int (*luakit_theme_resolve_fn)(luakit_t *kit, const char *name, char *path,
+                                       size_t size, void *data);
+
+LUAKIT_API void luakit_theme_set_resolver(luakit_t *kit, luakit_theme_resolve_fn fn,
+                                          void *data);
+
 LUAKIT_API luakit_status_t luakit_theme_lookup_string(luakit_t *kit, const char *path,
                                                       const char **out);
 LUAKIT_API luakit_status_t luakit_theme_lookup_integer(luakit_t *kit, const char *path,

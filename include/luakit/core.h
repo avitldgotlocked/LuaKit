@@ -22,8 +22,8 @@ extern "C" {
 
 #define LUAKIT_VERSION_MAJOR 1
 #define LUAKIT_VERSION_MINOR 0
-#define LUAKIT_VERSION_PATCH 0
-#define LUAKIT_VERSION_STRING "1.0.0"
+#define LUAKIT_VERSION_PATCH 1
+#define LUAKIT_VERSION_STRING "1.0.1"
 
 typedef struct luakit luakit_t;
 
@@ -41,6 +41,7 @@ typedef enum {
   LUAKIT_ERR_TYPE,
   LUAKIT_ERR_NOT_FOUND,
   LUAKIT_ERR_PLUGIN,
+  LUAKIT_ERR_STALE,
 } luakit_status_t;
 
 enum {
@@ -93,6 +94,8 @@ LUAKIT_API void luakit_clear_error(luakit_t *kit);
 LUAKIT_API const char *luakit_status_name(luakit_status_t status);
 
 LUAKIT_API struct lua_State *luakit_state(luakit_t *kit);
+
+LUAKIT_API int luakit_depth(const luakit_t *kit);
 
 LUAKIT_API const char *luakit_lua_version(void);
 

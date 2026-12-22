@@ -66,10 +66,7 @@ elseif(LUAKIT_LUA_SOURCE OR (LUAKIT_LUA_FETCH AND NOT LUAKIT_LUA_DIR))
     endif()
     FetchContent_Declare(luakit_lua_source URL ${LUAKIT_LUA_URL}
                          URL_HASH SHA256=${LUAKIT_LUA_SHA256})
-    FetchContent_GetProperties(luakit_lua_source)
-    if(NOT luakit_lua_source_POPULATED)
-      FetchContent_Populate(luakit_lua_source)
-    endif()
+    FetchContent_MakeAvailable(luakit_lua_source)
     set(luakit_lua_root ${luakit_lua_source_SOURCE_DIR})
     message(STATUS "LuaKit: Lua compiled in, from ${LUAKIT_LUA_URL}")
   else()
@@ -159,6 +156,9 @@ set(LUAKIT_SOURCES
   src/plugin.c
   src/version.c
   src/platform.c
+  src/ref.c
+  src/serialize.c
+  src/task.c
 )
 
 if(LUAKIT_SHARED)

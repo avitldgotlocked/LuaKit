@@ -42,6 +42,7 @@ static const char *const k_status_names[] = {
     [LUAKIT_ERR_TYPE] = "wrong type",
     [LUAKIT_ERR_NOT_FOUND] = "not found",
     [LUAKIT_ERR_PLUGIN] = "plugin error",
+    [LUAKIT_ERR_STALE] = "stale reference",
 };
 
 static void *default_alloc(void *data, void *ptr, size_t osize, size_t nsize) {
@@ -243,7 +244,7 @@ static int file_error(lua_State *L, const char *what, int name, int saved) {
   return LUA_ERRFILE;
 }
 
-static int load_file(lua_State *L, const char *path) {
+int luakit_internal_load_file(lua_State *L, const char *path) {
   lua_pushfstring(L, "@%s", path);
   int name = lua_gettop(L);
   reader_t r;
@@ -283,7 +284,7 @@ static int l_load(lua_State *L) {
   if (ld->code) {
     ld->rc = luaL_loadbufferx(L, ld->code, ld->len, ld->name, "t");
   } else {
-    ld->rc = load_file(L, ld->name);
+    ld->rc = luakit_internal_load_file(L, ld->name);
   }
   return 1;
 }
@@ -316,7 +317,9 @@ int luakit_internal_pcall(luakit_t *kit, int nargs, int nresults) {
     lua_pushcfunction(L, l_traceback);
     lua_insert(L, handler);
   }
+  kit->depth++;
   int rc = lua_pcall(L, nargs, nresults, handler);
+  kit->depth--;
   if (handler) {
     lua_remove(L, handler);
   }
@@ -392,6 +395,10 @@ const char *luakit_status_name(luakit_status_t status) {
     return "unknown status";
   }
   return k_status_names[status];
+}
+
+int luakit_depth(const luakit_t *kit) {
+  return kit ? kit->depth : 0;
 }
 
 struct lua_State *luakit_state(luakit_t *kit) {

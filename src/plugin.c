@@ -13,7 +13,7 @@
 
 static const char k_key = 0;
 
-enum { LIST = 1, BYID, ENVS, LOADED, DIRS, ROOTS, GRAVE, APPVER };
+enum { LIST = 1, BYID, ENVS, LOADED, DIRS, ROOTS, GRAVE, APPVER, INSPECT };
 
 #define DIR_HANDLE "luakit.dir"
 
@@ -56,13 +56,15 @@ static void push_plugins(lua_State *L) {
     return;
   }
   lua_pop(L, 1);
-  lua_createtable(L, APPVER, 0);
+  lua_createtable(L, INSPECT, 0);
   for (int i = LIST; i <= GRAVE; i++) {
     lua_newtable(L);
     lua_rawseti(L, -2, i);
   }
   lua_pushboolean(L, 0);
   lua_rawseti(L, -2, APPVER);
+  lua_pushboolean(L, 0);
+  lua_rawseti(L, -2, INSPECT);
   lua_pushvalue(L, -1);
   lua_rawsetp(L, LUA_REGISTRYINDEX, &k_key);
 }
@@ -428,6 +430,29 @@ static int build_record(lua_State *L, int meta, const found_t *f, result_t *r) {
   }
   luaL_pushresult(&b);
   lua_setfield(L, rec, "signature");
+  luaL_buffinit(L, &b);
+  for (lua_Integer i = 1; i <= n; i++) {
+    lua_rawgeti(L, reqs, i);
+    lua_pushvalue(L, -1);
+    lua_rawget(L, cons);
+    const char *c = lua_tostring(L, -1);
+    const char *dep = lua_tostring(L, -2);
+    lua_pop(L, 2);
+    if (i > 1) {
+      luaL_addstring(&b, ", ");
+    }
+    luaL_addstring(&b, dep);
+    if (c) {
+      luaL_addchar(&b, ' ');
+      luaL_addstring(&b, c);
+    }
+  }
+  luaL_pushresult(&b);
+  if (n == 0) {
+    lua_pop(L, 1);
+    lua_pushboolean(L, 0);
+  }
+  lua_setfield(L, rec, "requires_text");
   lua_settop(L, rec);
 
   lua_pushstring(L, dir);
@@ -936,6 +961,9 @@ static void fill_info(lua_State *L, int rec, luakit_plugin_info_t *o) {
   o->state = (luakit_plugin_state_t)int_field(L, rec, "state");
   o->enabled = bool_field(L, rec, "enabled");
   o->changed = bool_field(L, rec, "changed");
+  o->requirements = string_field(L, rec, "requires_text");
+  o->luakit = string_field(L, rec, "luakit");
+  o->app = string_field(L, rec, "app");
 }
 
 static int l_info(lua_State *L) {
@@ -1255,6 +1283,54 @@ static int l_plan(lua_State *L) {
   return 1;
 }
 
+static int l_plugin_require(lua_State *L) {
+  const char *name = luaL_checkstring(L, 1);
+  lua_settop(L, 1);
+  if (lua_getfield(L, lua_upvalueindex(3), name) != LUA_TNIL) {
+    return 1;
+  }
+  lua_pop(L, 1);
+  const char *dir = lua_tostring(L, lua_upvalueindex(2));
+  const char *rel = luaL_gsub(L, name, ".", "/");
+  const char *candidates[2];
+  candidates[0] = lua_pushfstring(L, "%s/%s.lua", dir, rel);
+  candidates[1] = lua_pushfstring(L, "%s/%s/init.lua", dir, rel);
+  for (int i = 0; i < 2; i++) {
+    if (!is_file(candidates[i])) {
+      continue;
+    }
+    const char *path = candidates[i];
+    if (luakit_internal_load_file(L, path) != LUA_OK) {
+      return luaL_error(L, "error loading module '%s' from file '%s':\n\t%s", name, path,
+                        lua_tostring(L, -1));
+    }
+    lua_pushvalue(L, lua_upvalueindex(1));
+    if (!lua_setupvalue(L, -2, 1)) {
+      lua_pop(L, 1);
+    }
+    lua_pushstring(L, name);
+    lua_pushstring(L, path);
+    lua_call(L, 2, 1);
+    if (lua_isnil(L, -1)) {
+      lua_pop(L, 1);
+      lua_pushboolean(L, 1);
+    }
+    lua_pushvalue(L, -1);
+    lua_setfield(L, lua_upvalueindex(3), name);
+    lua_pushstring(L, path);
+    return 2;
+  }
+  lua_settop(L, 1);
+  lua_pushglobaltable(L);
+  lua_pushliteral(L, "require");
+  if (lua_rawget(L, -2) != LUA_TFUNCTION) {
+    return luaL_error(L, "module '%s' not found in the plugin's directory %s", name, dir);
+  }
+  lua_pushvalue(L, 1);
+  lua_call(L, 1, LUA_MULTRET);
+  return lua_gettop(L) - 2;
+}
+
 static int l_prepare(lua_State *L) {
   const char *id = lua_touserdata(L, 1);
   const int env = 2;
@@ -1271,6 +1347,11 @@ static int l_prepare(lua_State *L) {
     lua_setfield(L, 5, k_fields[i]);
   }
   lua_setfield(L, 4, "plugin");
+  lua_pushvalue(L, env);
+  lua_getfield(L, 4, "dir");
+  lua_newtable(L);
+  lua_pushcclosure(L, l_plugin_require, 3);
+  lua_setfield(L, env, "require");
   lua_pushvalue(L, env);
   lua_setfield(L, 4, "env");
   lua_pushboolean(L, 1);
@@ -1361,6 +1442,8 @@ static int l_finish(lua_State *L) {
     lua_pop(L, 1);
   } else {
     luakit_internal_event_drop_owner(L, idv);
+    luakit_internal_ref_drop_owner(L, idv);
+    luakit_internal_task_drop_owner(L, idv);
     lua_rawgeti(L, 1, ENVS);
     lua_getfield(L, rec, "env");
     if (lua_istable(L, -1)) {
@@ -1722,10 +1805,12 @@ int luakit_lua_plugin_list(lua_State *L) {
     luakit_plugin_info_t info;
     fill_info(L, rec, &info);
     lua_createtable(L, 0, 11);
-    static const char *const k_strings[] = {"id", "name", "version", "description",
-                                            "author", "dir", "error", NULL};
-    const char *values[] = {info.id,     info.name, info.version, info.description,
-                            info.author, info.dir,  info.error};
+    static const char *const k_strings[] = {"id",     "name",  "version",  "description",
+                                            "author", "dir",   "error",    "requires",
+                                            "luakit", "app",   NULL};
+    const char *values[] = {info.id,     info.name,  info.version,  info.description,
+                            info.author, info.dir,   info.error,    info.requirements,
+                            info.luakit, info.app};
     for (int k = 0; k_strings[k]; k++) {
       if (values[k]) {
         lua_pushstring(L, values[k]);
@@ -1765,4 +1850,142 @@ int luakit_lua_plugin_enable(lua_State *L) {
 
 int luakit_lua_plugin_disable(lua_State *L) {
   return set_enabled_from_lua(L, 0);
+}
+
+static int l_inspect(lua_State *L) {
+  result_t *r = lua_touserdata(L, 1);
+  const found_t *f = lua_touserdata(L, 2);
+  const int meta = 3;
+  luakit_plugin_info_t *out = lua_touserdata(L, 4);
+  push_plugins(L);
+  int p = lua_gettop(L);
+  if (!build_record(L, meta, f, r)) {
+    return 0;
+  }
+  int rec = lua_gettop(L);
+  lua_pushvalue(L, rec);
+  lua_rawseti(L, p, INSPECT);
+  const char *id = string_field(L, rec, "id");
+  result_t why = {LUAKIT_OK, "", 0};
+  const char *c = string_field(L, rec, "luakit");
+  if (c && luakit_internal_constraint_check(LUAKIT_VERSION_STRING, c) != 1) {
+    refuse(&why, LUAKIT_ERR_PLUGIN, "plugin '%.64s' requires LuaKit %.64s, this is %s", id, c,
+           LUAKIT_VERSION_STRING);
+  }
+  c = string_field(L, rec, "app");
+  if (c && why.status == LUAKIT_OK) {
+    lua_rawgeti(L, p, APPVER);
+    const char *app = lua_type(L, -1) == LUA_TSTRING ? lua_tostring(L, -1) : NULL;
+    lua_pop(L, 1);
+    if (!app || luakit_internal_constraint_check(app, c) != 1) {
+      refuse(&why, LUAKIT_ERR_PLUGIN,
+             "plugin '%.64s' requires application API %.64s, this is %.64s", id, c,
+             app ? app : "undeclared");
+    }
+  }
+  if (why.status == LUAKIT_OK && push_record(L, p, id)) {
+    lua_getfield(L, -1, "key");
+    if (strcmp(lua_tostring(L, -1), f->key) != 0) {
+      lua_getfield(L, -2, "dir");
+      refuse(&why, LUAKIT_ERR_EXISTS, "plugin id '%.64s' is already used by %.256s", id,
+             lua_tostring(L, -1));
+      lua_pop(L, 1);
+    }
+    lua_pop(L, 1);
+  }
+  lua_settop(L, rec);
+  lua_getfield(L, rec, "requires");
+  lua_getfield(L, rec, "constraints");
+  lua_Integer n = (lua_Integer)lua_rawlen(L, rec + 1);
+  for (lua_Integer i = 1; i <= n && why.status == LUAKIT_OK; i++) {
+    lua_rawgeti(L, rec + 1, i);
+    const char *dep = lua_tostring(L, -1);
+    lua_pushvalue(L, -1);
+    lua_rawget(L, rec + 2);
+    const char *want = lua_tostring(L, -1);
+    if (!push_record(L, p, dep)) {
+      refuse(&why, LUAKIT_ERR_NOT_FOUND, "plugin '%.64s' requires '%.64s', which was not found",
+             id, dep);
+    } else {
+      const char *v = string_field(L, lua_gettop(L), "version");
+      if (want && (!v || luakit_internal_constraint_check(v, want) != 1)) {
+        refuse(&why, LUAKIT_ERR_PLUGIN,
+               "plugin '%.64s' requires '%.64s' %.64s, which is version %.64s", id, dep, want,
+               v ? v : "unknown");
+      }
+    }
+    lua_settop(L, rec + 2);
+  }
+  if (why.status != LUAKIT_OK) {
+    lua_pushstring(L, why.message);
+    lua_setfield(L, rec, "error");
+    *r = why;
+  }
+  fill_info(L, rec, out);
+  return 0;
+}
+
+static const char *base_name(const char *path) {
+  const char *b = path;
+  for (const char *s = path; *s; s++) {
+    if (*s == '/' || *s == '\\') {
+      b = s + 1;
+    }
+  }
+  return b;
+}
+
+luakit_status_t luakit_plugin_inspect(luakit_t *kit, const char *path,
+                                      luakit_plugin_info_t *out) {
+  if (!kit) {
+    return LUAKIT_ERR_ARGUMENT;
+  }
+  luakit_clear_error(kit);
+  if (!path || !out) {
+    return luakit_internal_fail(kit, LUAKIT_ERR_ARGUMENT,
+                                "luakit_plugin_inspect: path or out is NULL");
+  }
+  char dir[4096], meta[4096 + 32], id[256];
+  size_t len = strlen(path);
+  while (len > 1 && (path[len - 1] == '/' || path[len - 1] == '\\')) {
+    len--;
+  }
+  if (len >= sizeof(dir) - 16) {
+    return luakit_internal_fail(kit, LUAKIT_ERR_FILE, "plugin path too long");
+  }
+  memcpy(dir, path, len);
+  dir[len] = '\0';
+  found_t f;
+  snprintf(meta, sizeof(meta), "%s/plugin.lua", dir);
+  const char *name = base_name(dir);
+  size_t nlen = strlen(name);
+  if (is_file(meta)) {
+    f = (found_t){dir, dir, meta, meta, NULL, NULL};
+  } else if (snprintf(meta, sizeof(meta), "%s/init.lua", dir) > 0 && is_file(meta) &&
+             nlen < sizeof(id)) {
+    memcpy(id, name, nlen + 1);
+    f = (found_t){dir, dir, NULL, meta, id, "init.lua"};
+  } else if (nlen > 4 && strcmp(name + nlen - 4, ".lua") == 0 && is_file(dir) &&
+             nlen - 4 < sizeof(id)) {
+    memcpy(id, name, nlen - 4);
+    id[nlen - 4] = '\0';
+    snprintf(meta, sizeof(meta), "%.*s", (int)(name - dir > 0 ? name - dir - 1 : 1),
+             name - dir > 0 ? dir : ".");
+    f = (found_t){dir, meta, NULL, dir, id, name};
+  } else {
+    char msg[256];
+    snprintf(msg, sizeof(msg), "not a plugin: %.200s", dir);
+    return luakit_internal_fail(kit, LUAKIT_ERR_NOT_FOUND, msg);
+  }
+  lua_State *L = kit->L;
+  if (!lua_checkstack(L, 12)) {
+    return luakit_internal_fail(kit, LUAKIT_ERR_MEMORY, luakit_internal_oom);
+  }
+  luakit_status_t status = read_metadata(kit, &f);
+  if (status != LUAKIT_OK) {
+    return status;
+  }
+  memset(out, 0, sizeof(*out));
+  lua_pushlightuserdata(L, out);
+  return call_with(kit, l_inspect, &f, 2);
 }

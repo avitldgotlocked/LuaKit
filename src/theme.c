@@ -153,12 +153,129 @@ static luakit_status_t apply(luakit_t *kit, const void *which, int clear) {
   return LUAKIT_OK;
 }
 
+#define CHAIN_MAX 32
+
+static int l_base(lua_State *L) {
+  lua_pushliteral(L, "base");
+  lua_rawget(L, 1);
+  return 1;
+}
+
+static int l_flatten(lua_State *L) {
+  int n = lua_gettop(L);
+  lua_pushvalue(L, n);
+  for (int i = n - 1; i >= 1; i--) {
+    merge(L, lua_gettop(L), i, 0);
+    lua_remove(L, -2);
+  }
+  return 1;
+}
+
+static luakit_status_t chain(luakit_t *kit, const char *label) {
+  lua_State *L = kit->L;
+  int first = lua_gettop(L);
+  char names[CHAIN_MAX][128];
+  char msg[CHAIN_MAX * 130 + 128];
+  int depth = 0;
+  for (;;) {
+    if (!lua_checkstack(L, 4)) {
+      lua_settop(L, first - 1);
+      return luakit_internal_fail(kit, LUAKIT_ERR_MEMORY, luakit_internal_oom);
+    }
+    lua_pushcfunction(L, l_base);
+    lua_pushvalue(L, -2);
+    int rc = lua_pcall(L, 1, 1, 0);
+    if (rc != LUA_OK) {
+      luakit_status_t status = luakit_internal_fail_top(kit, luakit_internal_status(rc));
+      lua_settop(L, first - 1);
+      return status;
+    }
+    int t = lua_type(L, -1);
+    if (t == LUA_TNIL) {
+      lua_pop(L, 1);
+      break;
+    }
+    if (t != LUA_TSTRING) {
+      snprintf(msg, sizeof(msg), "%.128s: theme 'base' is a %s value, expected a string",
+               depth ? names[depth - 1] : label, lua_typename(L, t));
+      lua_settop(L, first - 1);
+      return luakit_internal_fail(kit, LUAKIT_ERR_TYPE, msg);
+    }
+    size_t len;
+    const char *name = lua_tolstring(L, -1, &len);
+    int seen = -1;
+    for (int i = 0; i < depth; i++) {
+      if (strcmp(names[i], name) == 0) {
+        seen = i;
+      }
+    }
+    if (seen >= 0 || depth == CHAIN_MAX || len >= sizeof(names[0])) {
+      if (len >= sizeof(names[0])) {
+        snprintf(msg, sizeof(msg), "theme base name too long: '%.64s...'", name);
+      } else {
+        int n = snprintf(msg, sizeof(msg), "%s", seen >= 0 ? "theme base chain has a cycle: "
+                                                           : "theme base chain is too long: ");
+        for (int i = seen >= 0 ? seen : 0; i < depth; i++) {
+          n += snprintf(msg + n, sizeof(msg) - (size_t)n, "%s -> ", names[i]);
+        }
+        snprintf(msg + n, sizeof(msg) - (size_t)n, "%s", name);
+      }
+      lua_settop(L, first - 1);
+      return luakit_internal_fail(kit, seen >= 0 || depth == CHAIN_MAX ? LUAKIT_ERR_RUNTIME
+                                                                        : LUAKIT_ERR_ARGUMENT,
+                                  msg);
+    }
+    memcpy(names[depth++], name, len + 1);
+    lua_pop(L, 1);
+    char path[4096];
+    path[0] = '\0';
+    if (!kit->theme_resolve(kit, names[depth - 1], path, sizeof(path), kit->theme_resolve_data) ||
+        !path[0]) {
+      snprintf(msg, sizeof(msg), "theme base '%s' not found", names[depth - 1]);
+      lua_settop(L, first - 1);
+      return luakit_internal_fail(kit, LUAKIT_ERR_NOT_FOUND, msg);
+    }
+    path[sizeof(path) - 1] = '\0';
+    luakit_load_t ld = {NULL, 0, path, LUA_OK};
+    luakit_status_t status = luakit_internal_load_table(kit, &ld, NULL, NULL);
+    if (status != LUAKIT_OK) {
+      lua_settop(L, first - 1);
+      return status;
+    }
+  }
+  if (depth == 0) {
+    return LUAKIT_OK;
+  }
+  lua_pushcfunction(L, l_flatten);
+  lua_insert(L, first);
+  int rc = lua_pcall(L, depth + 1, 1, 0);
+  if (rc != LUA_OK) {
+    luakit_status_t status = luakit_internal_fail_top(kit, luakit_internal_status(rc));
+    lua_settop(L, first - 1);
+    return status;
+  }
+  return LUAKIT_OK;
+}
+
 static luakit_status_t load(luakit_t *kit, luakit_load_t *ld, const void *which) {
   luakit_status_t status = luakit_internal_load_table(kit, ld, NULL, NULL);
   if (status != LUAKIT_OK) {
     return status;
   }
+  if (kit->theme_resolve) {
+    status = chain(kit, ld->code ? (ld->name ? ld->name : "=theme") : ld->name);
+    if (status != LUAKIT_OK) {
+      return status;
+    }
+  }
   return apply(kit, which, 0);
+}
+
+void luakit_theme_set_resolver(luakit_t *kit, luakit_theme_resolve_fn fn, void *data) {
+  if (kit) {
+    kit->theme_resolve = fn;
+    kit->theme_resolve_data = fn ? data : NULL;
+  }
 }
 
 static luakit_status_t load_file(luakit_t *kit, const char *path, const void *which,

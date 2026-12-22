@@ -7,6 +7,8 @@
 #include "luakit/config.h"
 #include "luakit/events.h"
 #include "luakit/plugin.h"
+#include "luakit/ref.h"
+#include "luakit/task.h"
 #include "luakit/theme.h"
 
 #endif

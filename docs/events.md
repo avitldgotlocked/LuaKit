@@ -297,11 +297,45 @@ plugin unloads itself from one of its callbacks, or when the application calls a
 function the plugin handed it earlier. Without this rule, such a callback would belong
 to a plugin that has already been cleaned up, and would never be removed.
 
+## Declared events
+
+```c
+luakit_status_t luakit_event_declare(luakit_t *kit, const char *event);
+luakit_status_t luakit_event_set_strict(luakit_t *kit, int strict);
+int luakit_lua_event_list(lua_State *L);
+```
+
+An application can declare the events it emits. That has two uses:
+
+- In strict mode, `on` refuses names that weren't declared, so a typo in a plugin
+  fails at once instead of subscribing to an event that never comes:
+  `bad argument #1 to 'on' (unknown event 'tab_openned')`. Strict mode is off by
+  default; `luakit_event_set_strict(kit, 1)` turns it on, and also declares
+  `theme_changed`, which LuaKit emits itself.
+- `luakit_lua_event_list` is a Lua function, registered like `on`, that returns the
+  declared names as a sorted list, for a plugin author's console or documentation.
+
+```c
+static const char *const k_events[] = {"tab_opened", "tab_closed", "load_finished", NULL};
+for (int i = 0; k_events[i]; i++) {
+  luakit_event_declare(kit, k_events[i]);
+}
+luakit_event_set_strict(kit, 1);
+```
+
+```lua
+for _, name in ipairs(app.events()) do print(name) end
+```
+
+Declaring a name twice is fine. Names follow the same rules as everywhere else
+(`invalid event name` otherwise). Subscriptions made before strict mode was turned on
+stay, and turning it off again accepts any name. `luakit_event_emit` doesn't check
+declarations, so the application stays free to emit what it wants.
+
 ## Not covered yet
 
 - Strings are NUL-terminated, both as arguments and as results. A string with embedded
   NULs can be passed as an argument through `LUAKIT_VALUE_PUSH` (`lua_pushlstring`).
 - No once-only subscription (`once`), priorities or wildcard events. A callback that
   removes itself covers `once`.
-- An application that wants to reject unknown event names (spider does) wraps `on` in
-  its own C function that checks the name and then returns `luakit_lua_event_on(L)`.
+- Emits from C are never checked against the declared names (see below).

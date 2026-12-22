@@ -67,6 +67,7 @@ Every run returns a status, and on failure keeps the message:
 | `LUAKIT_ERR_TYPE` | A configuration or theme value, the `config` table, a theme file's result or a plugin metadata field has the wrong type |
 | `LUAKIT_ERR_NOT_FOUND` | No plugin with that id, or a required plugin is missing (see plugin.md) |
 | `LUAKIT_ERR_PLUGIN` | A plugin can't be loaded or unloaded: disabled, invalid id or entry, circular or failed requirement, required by another (see plugin.md) |
+| `LUAKIT_ERR_STALE` | A function reference or task is gone: it was freed, it finished, or its plugin was unloaded. Like `MISSING`, this has no message and no `on_error` call (see callbacks.md) |
 
 - `luakit_error(kit)` is the message of the most recent call on the kit: a run, a
   registration (see [bindings.md](bindings.md)), a configuration or theme load or
@@ -97,17 +98,42 @@ every possible point, checking that nothing crashes or leaks.
 struct lua_State *luakit_state(luakit_t *kit);
 ```
 
-Functions are best registered through the Bindings module. What it doesn't cover yet
-(userdata, metatables, constants) can be set up on this state directly. Include
-`<lua.h>` to use it, and leave the stack balanced.
+Functions, constants and userdata classes are best registered through the Bindings
+module. Anything else can be set up on this state directly. Include `<lua.h>` to use
+it, and leave the stack balanced.
+
+## Depth
+
+```c
+int luakit_depth(const luakit_t *kit);
+```
+
+The number of LuaKit calls into Lua that are running right now: 0 when the application
+is in its own code, 1 inside a `luakit_run_string`, an event callback or a task, 2 when
+that callback triggered another emit, and so on. An application function that Lua
+called can use it to tell whether it is safe to do something drastic now, or whether
+it should defer it until the outermost call returns:
+
+```c
+static int l_reload_config(lua_State *L) {
+  if (luakit_depth(app.kit) > 1) {        /* called from a callback inside a callback */
+    app.reload_pending = 1;               /* do it from the main loop instead */
+    return 0;
+  }
+  ...
+}
+```
+
+Unloading a plugin from inside its own callback is already safe without this (see
+plugin.md), as is emitting from inside a callback (see events.md).
 
 ## Versions
 
 ```c
 #define LUAKIT_VERSION_MAJOR 1                 /* of the headers you compile with */
 #define LUAKIT_VERSION_MINOR 0
-#define LUAKIT_VERSION_PATCH 0
-#define LUAKIT_VERSION_STRING "1.0.0"
+#define LUAKIT_VERSION_PATCH 1
+#define LUAKIT_VERSION_STRING "1.0.1"
 
 const char *luakit_version(void);              /* of the library you link with */
 const char *luakit_lua_version(void);          /* "Lua 5.4" or "Lua 5.5" */

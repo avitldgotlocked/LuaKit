@@ -31,6 +31,10 @@ LUAKIT_API luakit_status_t luakit_config_push_table(luakit_t *kit, const char *p
 
 LUAKIT_API int luakit_lua_config_get(struct lua_State *L);
 
+LUAKIT_API luakit_status_t luakit_serialize(luakit_t *kit, int index);
+
+LUAKIT_API int luakit_lua_serialize(struct lua_State *L);
+
 #ifdef __cplusplus
 }
 #endif

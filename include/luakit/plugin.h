@@ -27,6 +27,9 @@ typedef struct {
   luakit_plugin_state_t state;
   int enabled;
   int changed;
+  const char *requirements;
+  const char *luakit;
+  const char *app;
 } luakit_plugin_info_t;
 
 LUAKIT_API luakit_status_t luakit_plugin_scan(luakit_t *kit, const char *dir);
@@ -37,6 +40,9 @@ LUAKIT_API size_t luakit_plugin_count(luakit_t *kit);
 LUAKIT_API luakit_status_t luakit_plugin_at(luakit_t *kit, size_t index, luakit_plugin_info_t *out);
 LUAKIT_API luakit_status_t luakit_plugin_find(luakit_t *kit, const char *id,
                                               luakit_plugin_info_t *out);
+
+LUAKIT_API luakit_status_t luakit_plugin_inspect(luakit_t *kit, const char *path,
+                                                 luakit_plugin_info_t *out);
 
 LUAKIT_API luakit_status_t luakit_plugin_set_enabled(luakit_t *kit, const char *id, int enabled);
 

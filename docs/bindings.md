@@ -126,11 +126,124 @@ Raise an error instead.
 Lua converts where it normally does: `"8"` reads as the integer 8, and `7` reads as the
 string `"7"`.
 
+## Context for bindings
+
+```c
+luakit_status_t luakit_register_functions_data(luakit_t *kit, const luaL_Reg *functions,
+                                               void *data);
+luakit_status_t luakit_register_namespace_data(luakit_t *kit, const char *ns,
+                                               const luaL_Reg *functions, void *data);
+void *luakit_binding_data(lua_State *L);
+```
+
+These work like `luakit_register_functions` and `luakit_register_namespace`, and also
+give every function in the array the pointer `data`. Inside the function,
+`luakit_binding_data(L)` returns it. The application's state object can then reach its
+bindings without a global:
+
+```c
+static int l_open_tab(lua_State *L) {
+  spider_t *app = luakit_binding_data(L);
+  spider_open_tab(app, luaL_checkstring(L, 1));
+  return 0;
+}
+
+luakit_register_namespace_data(kit, "spider", k_spider_fns, app);
+```
+
+The pointer is stored as the function's first upvalue (a light userdata). LuaKit never
+frees or reads it. A function registered without data gets NULL from
+`luakit_binding_data`. Don't call it from a function you registered some other way with
+upvalues of your own, since it would read your first upvalue.
+
+## Constants
+
+```c
+typedef struct {
+  const char *name;
+  luakit_value_t value;
+} luakit_constant_t;
+
+luakit_status_t luakit_register_constants(luakit_t *kit, const char *ns,
+                                          const luakit_constant_t *constants);
+```
+
+`constants` ends with an entry whose `name` is NULL. Each value is a `luakit_value_t`,
+the same type event arguments use (`events.md`): a string, an integer, a number, a
+boolean, or `LUAKIT_VALUE_PUSH` for anything the application pushes itself. `ns` is a
+namespace as for `luakit_register_namespace`, created when missing, or NULL for globals.
+
+```c
+static const luakit_constant_t k_load_states[] = {
+  {"STARTED", {LUAKIT_VALUE_INTEGER, {.integer = 0}}},
+  {"FINISHED", {LUAKIT_VALUE_INTEGER, {.integer = 2}}},
+  {NULL},
+};
+luakit_register_constants(kit, "spider.load", k_load_states);
+```
+
+```lua
+if state == spider.load.FINISHED then ... end
+```
+
+A constant may replace a value that is nil, or another constant (a string, number or
+boolean), so registering the same list twice is fine. It's refused with
+`LUAKIT_ERR_EXISTS` if the name holds a table or a function. The values are ordinary
+table fields, so Lua code can change them; LuaKit doesn't make them read-only.
+
+## Userdata classes
+
+```c
+luakit_status_t luakit_class_define(luakit_t *kit, const char *name, const luaL_Reg *methods,
+                                    const luaL_Reg *metamethods, void *data);
+void *luakit_class_new(lua_State *L, const char *name, size_t size);
+void *luakit_class_check(lua_State *L, int index, const char *name);
+void *luakit_class_test(lua_State *L, int index, const char *name);
+```
+
+A class is a metatable in the registry, named like an event (`spider.tab`), the same
+thing `luaL_newmetatable` makes. `methods` go into its `__index` table, so Lua calls
+them as `tab:reload()`. `metamethods` are set on the metatable itself and must start
+with `__` (`__gc`, `__tostring`, `__eq`, `__close`); `__index` isn't allowed there when
+`methods` is given. Both arrays may be NULL, and `data` is handed to all of their
+functions as above.
+
+Defining a class again adds to it: new functions are set and existing ones replaced,
+so an application can define the core methods in one place and add more elsewhere.
+
+```c
+typedef struct { int id; } tab_ref_t;
+
+static int l_tab_reload(lua_State *L) {
+  tab_ref_t *t = luakit_class_check(L, 1, "spider.tab");
+  spider_t *app = luakit_binding_data(L);
+  spider_tab_reload(app, t->id);
+  return 0;
+}
+
+static const luaL_Reg k_tab_methods[] = {{"reload", l_tab_reload}, {NULL, NULL}};
+luakit_class_define(kit, "spider.tab", k_tab_methods, k_tab_meta, app);
+
+static void push_tab(lua_State *L, int id) {
+  tab_ref_t *t = luakit_class_new(L, "spider.tab", sizeof(*t));
+  t->id = id;
+}
+```
+
+- `luakit_class_new` pushes a new userdata of `size` bytes, zero-filled, with the
+  class's metatable, and returns its memory. It raises a Lua error if the class wasn't
+  defined, so call it from Lua-called code or under a pcall (an event argument of type
+  `LUAKIT_VALUE_PUSH` is fine).
+- `luakit_class_check` is `luaL_checkudata`: it returns the memory or raises
+  `bad argument #1 (spider.tab expected, got table)`.
+- `luakit_class_test` returns NULL instead of raising.
+- The userdata has one user value, free for the application (`lua_setiuservalue`).
+- Holding a pointer to an application object in a userdata that Lua may keep after
+  the object is gone is the usual hazard. Storing an id (as above) or clearing the
+  pointer when the object dies avoids it.
+
 ## Not covered yet
 
-- Registered functions get no upvalues or context pointer, so a binding that needs its
-  application object has to find it some other way (the three apps use their own
-  statics today).
-- There are no userdata or metatable helpers (spider's tab objects, lwm's clients), and
-  no constants or non-function fields (`app.version = "1.0"`). Set these up on
-  `luakit_state()` directly.
+- Classes have no inheritance helper. A class can still use another's methods by
+  registering the same functions.
+- Constants aren't read-only.

@@ -88,6 +88,60 @@ The merge rules, for each key:
   `luakit_theme_clear_base` removes the base. `luakit_theme_loaded` is 1 while either
   exists.
 
+## Theme chains
+
+A theme file can name the theme it builds on, with a string `base`:
+
+```lua
+-- themes/mocha-blue.lua
+return {
+  base = "mocha",
+  colors = { accent = "#89b4fa" },
+}
+```
+
+LuaKit doesn't know where themes live, so it asks the application, through a resolver
+that maps a name to a file:
+
+```c
+typedef int (*luakit_theme_resolve_fn)(luakit_t *kit, const char *name, char *path,
+                                       size_t size, void *data);
+void luakit_theme_set_resolver(luakit_t *kit, luakit_theme_resolve_fn fn, void *data);
+```
+
+```c
+static int find_theme(luakit_t *kit, const char *name, char *path, size_t size, void *data) {
+  (void)kit;
+  const app_t *app = data;
+  snprintf(path, size, "%s/themes/%s.lua", app->config_dir, name);
+  if (access(path, R_OK) == 0) {
+    return 1;
+  }
+  snprintf(path, size, "%s/themes/%s.lua", app->data_dir, name);
+  return access(path, R_OK) == 0;
+}
+
+luakit_theme_set_resolver(kit, find_theme, app);
+```
+
+The resolver writes a NUL-terminated path of at most `size` bytes and returns nonzero,
+or returns 0 when there is no such theme. With a resolver set, every theme load (active
+or base layer, file or string) follows the chain: it loads the named base, then that
+file's `base`, and so on, and merges them from the deepest up by the rules above. The
+result is that layer's theme, so a chain under the active theme still has the base
+layer under it.
+
+| Status | When |
+|---|---|
+| `LUAKIT_ERR_NOT_FOUND` | the resolver returned 0: `theme base 'mocha' not found` |
+| `LUAKIT_ERR_TYPE` | `base` isn't a string |
+| `LUAKIT_ERR_RUNTIME` | a name comes back around (`theme base chain has a cycle: a -> b -> a`), or the chain is longer than 32 |
+| any load status | a file in the chain is missing, doesn't compile, fails, or doesn't return a table |
+
+A failed chain fails the whole load and changes nothing, as for any failed load.
+Without a resolver, `base` is an ordinary property and nothing is followed, as before.
+`base` stays in the merged theme in both cases.
+
 ## Loading and switching
 
 ```c
@@ -262,8 +316,8 @@ Re-read them on `theme_changed`, or after `luakit_theme_load` returns `LUAKIT_OK
 
 ## Not covered yet
 
-- There are two layers only (base and active), and no named theme collections. An
-  application that offers several themes keeps their paths itself, as lwm does with its
+- There are no theme collections. An application that offers several themes keeps
+  their paths itself (its resolver usually knows them anyway), as lwm does with its
   themes menu.
 - Color names and other color syntaxes (`rgb(...)`, `hsl(...)`) aren't parsed. An
   integer color (`0xff8000`, which lwterm accepts) is read with

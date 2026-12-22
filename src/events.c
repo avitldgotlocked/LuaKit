@@ -2,6 +2,7 @@
 #include "internal.h"
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include <lauxlib.h>
@@ -10,7 +11,7 @@
 
 static const char k_key = 0;
 
-enum { LIST = 1, FN, NAME, OWNER, NEXT, CURRENT };
+enum { LIST = 1, FN, NAME, OWNER, DECLARED, NEXT, CURRENT, STRICT };
 
 #define HANDLE "luakit.event"
 
@@ -37,13 +38,15 @@ static void push_events(lua_State *L) {
     return;
   }
   lua_pop(L, 1);
-  lua_createtable(L, CURRENT, 0);
-  for (int i = LIST; i <= OWNER; i++) {
+  lua_createtable(L, STRICT, 0);
+  for (int i = LIST; i <= DECLARED; i++) {
     lua_newtable(L);
     lua_rawseti(L, -2, i);
   }
   lua_pushinteger(L, 0);
   lua_rawseti(L, -2, NEXT);
+  lua_pushboolean(L, 0);
+  lua_rawseti(L, -2, STRICT);
   lua_pushvalue(L, -1);
   lua_rawsetp(L, LUA_REGISTRYINDEX, &k_key);
 }
@@ -165,6 +168,18 @@ int luakit_lua_event_on(lua_State *L) {
                       lua_tostring(L, 3));
   }
   push_events(L);
+  lua_rawgeti(L, 4, STRICT);
+  int strict = lua_toboolean(L, -1);
+  lua_pop(L, 1);
+  if (strict) {
+    lua_rawgeti(L, 4, DECLARED);
+    lua_pushvalue(L, 1);
+    int declared = lua_rawget(L, -2) != LUA_TNIL;
+    lua_pop(L, 2);
+    if (!declared) {
+      return luaL_argerror(L, 1, lua_pushfstring(L, "unknown event '%s'", lua_tostring(L, 1)));
+    }
+  }
   lua_rawgeti(L, 4, NEXT);
   lua_Integer id = lua_tointeger(L, -1) + 1;
   lua_pop(L, 1);
@@ -253,17 +268,7 @@ lua_Integer luakit_internal_event_drop_owner(lua_State *L, int owner) {
   return removed;
 }
 
-typedef struct {
-  luakit_t *kit;
-  const char *event;
-  const luakit_value_t *args;
-  int nargs;
-  luakit_result_fn on_result;
-  void *data;
-  luakit_status_t status;
-} emit_t;
-
-static void push_arg(lua_State *L, const luakit_value_t *a) {
+void luakit_internal_push_value(lua_State *L, const luakit_value_t *a) {
   switch (a->type) {
   case LUAKIT_VALUE_STRING:
     lua_pushstring(L, a->value.string);
@@ -292,7 +297,19 @@ static void push_arg(lua_State *L, const luakit_value_t *a) {
   }
 }
 
-static int deliver(lua_State *L, emit_t *e, int n) {
+int luakit_internal_check_values(const luakit_value_t *values, size_t n) {
+  for (size_t i = 0; i < n; i++) {
+    if ((unsigned)values[i].type > LUAKIT_VALUE_PUSH ||
+        (values[i].type == LUAKIT_VALUE_STRING && !values[i].value.string) ||
+        (values[i].type == LUAKIT_VALUE_PUSH && !values[i].value.push.fn)) {
+      return (int)i + 1;
+    }
+  }
+  return 0;
+}
+
+int luakit_internal_deliver(lua_State *L, luakit_t *kit, int n, luakit_result_fn fn,
+                            void *data) {
   luakit_value_t values[LUAKIT_EVENT_MAX_ARGS];
   int count = n < LUAKIT_EVENT_MAX_ARGS ? n : LUAKIT_EVENT_MAX_ARGS;
   for (int i = 0; i < count; i++) {
@@ -318,8 +335,47 @@ static int deliver(lua_State *L, emit_t *e, int n) {
       break;
     }
   }
-  return e->on_result(e->kit, values, (size_t)count, e->data);
+  return fn(kit, values, (size_t)count, data);
 }
+
+int luakit_internal_invoke(lua_State *L, luakit_invoke_t *iv, const char *label) {
+  luaL_checkstack(L, iv->nargs + 8, "too many arguments");
+  lua_Debug ar;
+  lua_pushvalue(L, -1);
+  lua_getinfo(L, ">S", &ar);
+  for (int a = 0; a < iv->nargs; a++) {
+    luakit_internal_push_value(L, &iv->args[a]);
+  }
+  lua_pushvalue(L, -(iv->nargs + 2));
+  luakit_internal_event_swap_owner(L);
+  lua_replace(L, -(iv->nargs + 3));
+  int base = lua_gettop(L) - iv->nargs - 1;
+  int rc = luakit_internal_pcall(iv->kit, iv->nargs, iv->on_result ? LUA_MULTRET : 0);
+  int stop = 0;
+  if (rc == LUA_OK && iv->on_result) {
+    stop = luakit_internal_deliver(L, iv->kit, lua_gettop(L) - base, iv->on_result,
+                                   iv->data) == LUAKIT_EVENT_STOP;
+    lua_settop(L, base);
+  }
+  if (rc != LUA_OK) {
+    char prefix[LUA_IDSIZE + 200];
+    if (ar.linedefined > 0) {
+      snprintf(prefix, sizeof(prefix), "%.128s (%s:%d): ", label, ar.short_src,
+               ar.linedefined);
+    } else {
+      snprintf(prefix, sizeof(prefix), "%.128s (%s): ", label, ar.short_src);
+    }
+    iv->status = luakit_internal_fail_top_prefixed(iv->kit, luakit_internal_status(rc), prefix);
+  }
+  luakit_internal_event_swap_owner(L);
+  lua_pop(L, 1);
+  return stop;
+}
+
+typedef struct {
+  luakit_invoke_t iv;
+  const char *event;
+} emit_t;
 
 static int l_dispatch(lua_State *L) {
   emit_t *e = lua_touserdata(L, 1);
@@ -337,7 +393,6 @@ static int l_dispatch(lua_State *L) {
     lua_rawgeti(L, 4, i);
     lua_rawseti(L, 5, i);
   }
-  luaL_checkstack(L, e->nargs + 8, "too many event arguments");
   for (lua_Integer i = 1; i <= n; i++) {
     lua_rawgeti(L, 5, i);
     lua_Integer id = lua_tointeger(L, -1);
@@ -349,38 +404,13 @@ static int l_dispatch(lua_State *L) {
       lua_pop(L, 1);
       continue;
     }
-    lua_Debug ar;
-    lua_pushvalue(L, -1);
-    lua_getinfo(L, ">S", &ar);
-    for (int a = 0; a < e->nargs; a++) {
-      push_arg(L, &e->args[a]);
-    }
     lua_rawgeti(L, 2, OWNER);
     lua_rawgeti(L, -1, id);
     lua_remove(L, -2);
-    luakit_internal_event_swap_owner(L);
-    lua_insert(L, -(e->nargs + 2));
-    int base = lua_gettop(L) - e->nargs - 1;
-    int rc = luakit_internal_pcall(e->kit, e->nargs, e->on_result ? LUA_MULTRET : 0);
-    int stop = 0;
-    if (rc == LUA_OK && e->on_result) {
-      stop = deliver(L, e, lua_gettop(L) - base) == LUAKIT_EVENT_STOP;
-      lua_settop(L, base);
-    }
-    if (rc != LUA_OK) {
-      char prefix[LUA_IDSIZE + 160];
-      if (ar.linedefined > 0) {
-        snprintf(prefix, sizeof(prefix), "event '%.64s', callback %lld (%s:%d): ", e->event,
-                 (long long)id, ar.short_src, ar.linedefined);
-      } else {
-        snprintf(prefix, sizeof(prefix), "event '%.64s', callback %lld (%s): ", e->event,
-                 (long long)id, ar.short_src);
-      }
-      e->status = luakit_internal_fail_top_prefixed(e->kit, luakit_internal_status(rc), prefix);
-    }
-    luakit_internal_event_swap_owner(L);
-    lua_pop(L, 1);
-    if (stop) {
+    lua_insert(L, -2);
+    char label[128];
+    snprintf(label, sizeof(label), "event '%.64s', callback %lld", e->event, (long long)id);
+    if (luakit_internal_invoke(L, &e->iv, label)) {
       break;
     }
   }
@@ -401,14 +431,11 @@ static luakit_status_t check_args(luakit_t *kit, const char *event, const luakit
                                     ? "luakit_event_emit: too many arguments"
                                     : "luakit_event_emit: args is NULL");
   }
-  for (size_t i = 0; i < nargs; i++) {
-    if ((unsigned)args[i].type > LUAKIT_VALUE_PUSH ||
-        (args[i].type == LUAKIT_VALUE_STRING && !args[i].value.string) ||
-        (args[i].type == LUAKIT_VALUE_PUSH && !args[i].value.push.fn)) {
-      snprintf(msg, sizeof(msg), "luakit_event_emit: argument %zu of '%.64s' is invalid",
-               i + 1, event);
-      return luakit_internal_fail(kit, LUAKIT_ERR_ARGUMENT, msg);
-    }
+  int bad = luakit_internal_check_values(args, nargs);
+  if (bad) {
+    snprintf(msg, sizeof(msg), "luakit_event_emit: argument %d of '%.64s' is invalid", bad,
+             event);
+    return luakit_internal_fail(kit, LUAKIT_ERR_ARGUMENT, msg);
   }
   return LUAKIT_OK;
 }
@@ -435,7 +462,7 @@ luakit_status_t luakit_event_emit_results(luakit_t *kit, const char *event,
   if (!lua_checkstack(L, 2)) {
     return luakit_internal_fail(kit, LUAKIT_ERR_MEMORY, luakit_internal_oom);
   }
-  emit_t e = {kit, event, args, (int)nargs, on_result, data, LUAKIT_OK};
+  emit_t e = {{kit, args, (int)nargs, on_result, data, LUAKIT_OK}, event};
   kit->emit_depth++;
   lua_pushcfunction(L, l_dispatch);
   lua_pushlightuserdata(L, &e);
@@ -444,7 +471,7 @@ luakit_status_t luakit_event_emit_results(luakit_t *kit, const char *event,
   if (rc != LUA_OK) {
     return luakit_internal_fail_top(kit, luakit_internal_status(rc));
   }
-  return e.status;
+  return e.iv.status;
 }
 
 static int l_clear(lua_State *L) {
@@ -482,4 +509,88 @@ luakit_status_t luakit_event_clear(luakit_t *kit, const char *event) {
     return luakit_internal_fail_top(kit, luakit_internal_status(rc));
   }
   return LUAKIT_OK;
+}
+
+static int l_declare(lua_State *L) {
+  const char *event = lua_touserdata(L, 1);
+  int strict = (int)lua_tointeger(L, 2);
+  push_events(L);
+  if (event) {
+    lua_rawgeti(L, -1, DECLARED);
+    lua_pushstring(L, event);
+    lua_pushboolean(L, 1);
+    lua_rawset(L, -3);
+    lua_pop(L, 1);
+  }
+  if (strict >= 0) {
+    lua_pushboolean(L, strict);
+    lua_rawseti(L, -2, STRICT);
+  }
+  return 0;
+}
+
+static luakit_status_t declare(luakit_t *kit, const char *event, int strict) {
+  lua_State *L = kit->L;
+  if (!lua_checkstack(L, 3)) {
+    return luakit_internal_fail(kit, LUAKIT_ERR_MEMORY, luakit_internal_oom);
+  }
+  lua_pushcfunction(L, l_declare);
+  lua_pushlightuserdata(L, (void *)event);
+  lua_pushinteger(L, strict);
+  int rc = lua_pcall(L, 2, 0, 0);
+  return rc == LUA_OK ? LUAKIT_OK : luakit_internal_fail_top(kit, luakit_internal_status(rc));
+}
+
+luakit_status_t luakit_event_declare(luakit_t *kit, const char *event) {
+  if (!kit) {
+    return LUAKIT_ERR_ARGUMENT;
+  }
+  luakit_clear_error(kit);
+  if (!event || !luakit_internal_is_name(event, strlen(event))) {
+    char msg[128];
+    snprintf(msg, sizeof(msg), "luakit_event_declare: invalid event name '%.64s'",
+             event ? event : "(null)");
+    return luakit_internal_fail(kit, LUAKIT_ERR_ARGUMENT, msg);
+  }
+  return declare(kit, event, -1);
+}
+
+luakit_status_t luakit_event_set_strict(luakit_t *kit, int strict) {
+  if (!kit) {
+    return LUAKIT_ERR_ARGUMENT;
+  }
+  luakit_clear_error(kit);
+  return declare(kit, strict ? "theme_changed" : NULL, strict != 0);
+}
+
+static int compare_strings(const void *a, const void *b) {
+  return strcmp(*(const char *const *)a, *(const char *const *)b);
+}
+
+int luakit_lua_event_list(lua_State *L) {
+  lua_settop(L, 0);
+  push_events(L);
+  lua_rawgeti(L, 1, DECLARED);
+  lua_Integer n = 0;
+  lua_pushnil(L);
+  while (lua_next(L, 2)) {
+    n++;
+    lua_pop(L, 1);
+  }
+  const char **names = n ? lua_newuserdatauv(L, (size_t)n * sizeof(*names), 0) : NULL;
+  lua_Integer k = 0;
+  lua_pushnil(L);
+  while (lua_next(L, 2)) {
+    lua_pop(L, 1);
+    names[k++] = lua_tostring(L, -1);
+  }
+  if (n > 1) {
+    qsort(names, (size_t)n, sizeof(*names), compare_strings);
+  }
+  lua_createtable(L, (int)n, 0);
+  for (lua_Integer i = 0; i < n; i++) {
+    lua_pushstring(L, names[i]);
+    lua_rawseti(L, -2, i + 1);
+  }
+  return 1;
 }

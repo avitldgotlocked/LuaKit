@@ -294,6 +294,60 @@ if err then print(err) end               --> config 'appearance.font_size' is a 
 - After a reload, the next call sees the new configuration. Copies taken earlier keep the
   old values.
 
+## Writing Lua source
+
+```c
+luakit_status_t luakit_serialize(luakit_t *kit, int index);
+int luakit_lua_serialize(lua_State *L);
+```
+
+`luakit_serialize` turns the value at `index` (on `luakit_state(kit)`) into Lua source
+text and pushes it as a string. Loading the text with `return ` in front gives an equal
+value back, so an application can save settings the user changed in a dialog, or a
+session, as a file its configuration loader reads:
+
+```c
+lua_State *L = luakit_state(kit);
+build_settings_table(L);                         /* the application's own code */
+if (luakit_serialize(kit, -1) == LUAKIT_OK) {
+  fprintf(f, "config = %s\n", lua_tostring(L, -1));
+  lua_pop(L, 1);
+}
+lua_pop(L, 1);
+```
+
+```lua
+{
+  "first list entry",
+  homepage = "https://example.org",
+  tabs = {
+    restore = true,
+    width = 180,
+  },
+  ["user-agent"] = "spider",
+}
+```
+
+- Tables are indented by two spaces, one entry per line, each followed by a comma. The
+  list part comes first, in order, then the other keys, sorted (numbers, then booleans,
+  then strings), so the same table always gives the same text and files diff well.
+- Keys that are identifiers are written bare; others, including keywords like `end`,
+  in brackets.
+- Strings are quoted with `"`. Control characters become escapes (`\n`, `\t`, `\0`), and
+  UTF-8 text is kept as it is.
+- Integers are written as they are, floats in their shortest form that reads back
+  exactly, always with a `.` or an exponent (`2.0`, `0.1`, `1e+300`), whatever the
+  locale. Infinity and NaN become `1/0`, `-1/0` and `0/0`.
+- Functions, userdata, threads, keys of those types, a table that contains itself
+  (directly or further down), and nesting deeper than 200 are refused with
+  `LUAKIT_ERR_TYPE`, naming where: `cannot serialize a function value at 'tabs.on_open'`.
+  Nothing is pushed then. A table that appears twice without a cycle is written twice.
+- Metatables are ignored; the raw contents are written.
+
+`luakit_lua_serialize` is the same as a Lua function, registered under a name the
+application chooses. It returns the text, or `nil, message`, and never touches
+`luakit_error()`.
+
 ## Not covered yet
 
 - Strings are not copied, so the application must re-read or copy them after a reload.
@@ -304,4 +358,5 @@ if err then print(err) end               --> config 'appearance.font_size' is a 
 - Validation (ranges, allowed values such as `placement = "smart"`, lists of strings) is
   left to the application on purpose. It reads the value, checks it, and falls back to
   its default.
-- Configuration values can't be written, from C or from Lua.
+- Configuration values can't be changed in place, from C or from Lua. An application
+  that saves settings writes a whole file with `luakit_serialize`.

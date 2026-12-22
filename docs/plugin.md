@@ -153,7 +153,7 @@ Four version numbers are involved, and they are kept apart:
 | | Declared by | Checked against |
 |---|---|---|
 | the plugin's own `version` | the plugin | constraints of plugins that require it |
-| `luakit` | the plugin | `luakit_version()` (`LUAKIT_VERSION_STRING`, 1.0.0) |
+| `luakit` | the plugin | `luakit_version()` (`LUAKIT_VERSION_STRING`, 1.0.1) |
 | `app` | the plugin | the version the application declares with `luakit_plugin_set_app_version` |
 | `requires = { id = "..." }` | the plugin | the required plugin's `version` |
 
@@ -184,7 +184,7 @@ What gets checked, and when:
 - The scan checks the syntax of `version`, `luakit`, `app` and every constraint in
   `requires`. Errors are reported, and the plugin is left out.
 - Loading checks the rest, in the plan, before anything runs:
-  - `luakit` must hold for this LuaKit (`plugin 'x' requires LuaKit >=2.0, this is 1.0.0`).
+  - `luakit` must hold for this LuaKit (`plugin 'x' requires LuaKit >=2.0, this is 1.0.1`).
   - `app` must hold for the declared application version. A plugin with an `app`
     constraint is refused while the application has declared none, because nothing could
     vouch for it (`... requires application API >=3.1, this is undeclared`).
@@ -338,6 +338,7 @@ Loading a plugin happens in these steps:
    through to `_G` (the application's API, the standard libraries, what other plugins put
    in `_G` on purpose). Assigning a global stays in the plugin. `plugin` is a table with
    `id`, `name`, `version` and `dir`; the plugin adds its lifecycle functions to it.
+   `require` is the plugin's own (see [Modules](#modules-inside-a-plugin)).
 4. `plugin.init()` runs, with no arguments, if the entry file defined it.
 5. The plugin is `LOADED`. Loading a loaded plugin does nothing.
 
@@ -376,6 +377,32 @@ order, each with its requirements first. A failure doesn't stop the others. Each
 reported once, so a plugin whose requirement failed earlier in the same call is refused
 without trying that requirement again. It returns the last failure's status.
 
+## Modules inside a plugin
+
+A plugin can split its code into files and `require` them by their path relative to the
+plugin's directory, with dots for slashes, as with Lua's own `require`:
+
+```
+tabs-plus/
+  plugin.lua
+  main.lua            local ui = require("lib.ui")
+  lib/ui.lua
+  lib/store/init.lua  require("lib.store")
+```
+
+- `require(name)` looks for `<dir>/<name>.lua`, then `<dir>/<name>/init.lua`.
+- A module found there runs in the plugin's environment, so it sees `plugin`, shares the
+  plugin's globals, and its event callbacks belong to the plugin. It gets the module name
+  and the file path as `...`, like with Lua's `require`.
+- The result is cached per plugin: the second `require` of the same name returns the
+  same value without running the file again. A module that returns nothing gives
+  `true`. Unloading the plugin drops the cache, so a reload reads the files again.
+- A name not found in the plugin's directory goes to the global `require` (standard
+  libraries, `package.path`, modules the application installed). Two plugins with a
+  `lib/util.lua` each get their own.
+- Errors read like Lua's: `error loading module 'lib.ui' from file '.../lib/ui.lua'`.
+  A runtime error in a module is raised in the `require` call.
+
 ## Unloading
 
 ```c
@@ -402,6 +429,11 @@ created timers and then failed leaves nothing behind either.
 - Unloading a plugin that isn't loaded does nothing.
 - Unloading or loading a plugin while it is being loaded or unloaded (from its own code)
   does nothing.
+- Function references the plugin made, and tasks it started, are dropped with its event
+  callbacks (see callbacks.md). The application calling one afterwards gets
+  `LUAKIT_ERR_STALE` instead of running the old plugin's code.
+- `luakit_depth` (core.md) tells an application function whether it was called from
+  deep inside Lua, if it prefers to defer a reload until the outermost call returns.
 - A plugin may unload itself from one of its callbacks, through an application function
   that calls `luakit_plugin_unload`. The rest of that callback still runs, but as
   nobody's code: `luakit_plugin_current` returns NULL, and the Events `on` function
@@ -502,6 +534,42 @@ should subscribe from their own files, or remove those callbacks in `plugin.shut
 Everything follows Core: the status is returned, `luakit_error()` has the message, and
 `on_error` is called once per failure.
 
+## Inspecting a plugin before adding it
+
+```c
+luakit_status_t luakit_plugin_inspect(luakit_t *kit, const char *path,
+                                      luakit_plugin_info_t *out);
+```
+
+Reads a plugin at `path` (a directory with `plugin.lua` or `init.lua`, or a single
+`.lua` file) and checks whether it would load here, without adding it to the list or
+running its entry file. An "install plugin" dialog uses it to show what the user is
+about to add.
+
+`out` gets the same fields as `luakit_plugin_find`, with `state` `DISCOVERED`, plus the
+text fields every info has:
+
+| Field | Content |
+|---|---|
+| `requirements` | the requirements as text, `"util, ui >=2.0"`, or NULL (in Lua's plugin list, the field `requires`) |
+| `luakit` | the plugin's LuaKit constraint, or NULL |
+| `app` | its application API constraint, or NULL |
+
+The status says whether it's compatible. Metadata that doesn't read fails as it would in
+a scan (`LUAKIT_ERR_SYNTAX`, `LUAKIT_ERR_TYPE`, ...), and `out` is left empty. If the
+metadata reads but the plugin wouldn't load, `out` is filled and `out->error` says why:
+
+| Status | Why |
+|---|---|
+| `LUAKIT_ERR_PLUGIN` | the `luakit` or `app` constraint doesn't fit, or a requirement has a version that doesn't |
+| `LUAKIT_ERR_NOT_FOUND` | a requirement isn't among the discovered plugins, or `path` isn't a plugin |
+| `LUAKIT_ERR_EXISTS` | a different discovered plugin already has this id |
+
+Inspecting a plugin that was already discovered from the same path is fine and isn't a
+clash. The strings in `out` stay valid until the next `luakit_plugin_inspect` or
+`luakit_free`. The plugin's files are only read, so the dialog can copy the plugin into
+a plugin directory afterwards and call `luakit_plugin_refresh`.
+
 ## Lifetime, memory and threads
 
 - All plugin data lives in the kit's Lua registry and is released by `luakit_free`.
@@ -523,5 +591,6 @@ Everything follows Core: the status is returned, `luakit_error()` has the messag
 - From Lua, plugins can only be listed, enabled and disabled. Loading and unloading from
   Lua is up to the application and its own binding.
 - Code outside the plugin's environment that the application calls directly later (a
-  function from a module the plugin `require`d, stored by the application) runs as
-  nobody's. Plugins should hand the application functions from their own files.
+  function from a module loaded through the global `require`, stored by the
+  application) runs as nobody's. Modules in the plugin's own directory don't have this
+  problem.
