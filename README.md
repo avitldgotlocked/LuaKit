@@ -47,6 +47,8 @@ LuaKit from its sources (`-DLUAKIT_LUA_FETCH=ON`, the default on Windows).
 
 ## Documentation
 
+All of the docs below can also be found as pages on our [wiki](https://sourceror.xyz/avitld/LuaKit/wiki)!
+
 - [docs/core.md](docs/core.md): instances, options, running code, errors, memory,
   versions, threads
 - [docs/bindings.md](docs/bindings.md): registering C functions, context pointers,
